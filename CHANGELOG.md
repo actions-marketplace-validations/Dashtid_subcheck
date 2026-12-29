@@ -6,6 +6,167 @@ All notable changes are documented here. Format based on
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-11-26
+
+### Fixed
+
+- **A JSON boolean and a number satisfied each other's `equals` and `in`.** Python counts `True` as
+  `1`, so `equals: 1` passed a claim of `true`, `equals: true` passed `1`, `equals: 0` passed
+  `false`, and `in: [1]` passed `true` - though `equals` and `in` are documented to compare the
+  claim's real JSON type, and a string already never equalled a number. A boolean now equals only a
+  boolean, inside an array or an object too; `1` and `1.0` are still one number, and equal. A claim
+  holding a string is compared exactly as before, so only a claim holding a boolean or a number - on
+  its own or inside an array or an object - can change verdict, and only from pass to fail. Every
+  published release from 0.2.0 through 0.5.2 has it. `tests/test_validator.py` gains 30 tests, 12
+  of which fail against 0.5.2 - the other 18 pin verdicts that must not change; 337 -> 367 tests.
+
+### Changed
+
+- **The license is declared as an SPDX expression.** `pyproject.toml` says `license = "MIT"` with
+  `license-files = ["LICENSE"]` (PEP 639) in place of the `{ text = "MIT" }` table and the
+  `License :: OSI Approved :: MIT License` classifier, which core metadata 2.4 deprecates. The
+  build requirement is `hatchling>=1.27`, the first release the packaging guide lists for PEP 639.
+  The license itself is unchanged, and the wheel and the sdist still carry `LICENSE`.
+- The PyPI page links the changelog and the issue tracker: `Changelog` and `Issues` under
+  `[project.urls]`, beside `Homepage` and `Related`.
+
+## [0.5.2] - 2026-11-15
+
+### Security
+
+- **A key written twice in one policy mapping replaced the first without a word.** YAML and JSON
+  parsers keep the last of two equal keys, so `repository: {equals: acme/api}` followed by
+  `repository: {required: true}` dropped the pin and left a presence check. Reproduced through the
+  published 0.5.1 CLI against claims naming a different repository:
+  `PASS (1 pass, 0 fail, 0 missing)` and exit 0, in YAML and in JSON alike. One level up, a second
+  `claims:` replaced every rule under the first (`PASS (3 pass, 0 fail, 0 missing)`, exit 0, with
+  only the issuer, audience and environment left to check). One level down, a second `matches`
+  replaced the pattern beside it instead of adding to it: `^repo:acme/api:` vanished, and
+  `repo:attacker/evil:ref:refs/heads/main` passed on `:ref:refs/heads/main$` alone. YAML's merge
+  key is a key too: a second `<<` in one mapping is folded in after the first rather than dropped,
+  so the same pin and presence check written as two merges passed the same way - at every level,
+  and in every spelling YAML reads as a merge key, `!!merge` included. One `<<` with a list did it
+  the other way round: YAML keeps the first mapping's rule for a key two of them supply, so
+  `<<: [{repository: {required: true}}, {repository: {equals: acme/api}}]` dropped the pin too.
+  A repeated key is now rejected at every level as a bad policy, exit `2`, with an error that names
+  the key - and, for YAML, both lines; a repeated `<<` is pointed at `<<: [*a, *b]`, the one form
+  that merges several mappings, and a key two of those mappings supply is rejected as well. YAML is
+  read through a `yaml.SafeLoader` subclass that checks each mapping as it is written, JSON through
+  an `object_pairs_hook`. A key that overrides one merged in with YAML's `<<` is not a repeat, and
+  loads as before. Every published release from 0.2.0 through 0.5.1 has it.
+  `tests/test_policy_duplicate_keys.py`: 43 tests, 36 of which fail against 0.5.1 - the other seven
+  pin the merge override, one merge of several mappings, a mapping that merges itself, a key no
+  mapping can hold, a key shared by two mappings, and two controls; 225 -> 268 tests.
+- **A `matches` or `glob` that every value matches passed any token.** 0.5.1 rejected
+  `matches: ''`, because `re.search('', s)` succeeds on every string, but it was not the only such
+  pattern. `matches: '^'`, `'(?i)'`, `'(?x) '` and `'.*'`, and `glob: '*'`, each loaded and passed
+  claims naming a different repository: `PASS (1 pass, 0 fail, 0 missing)` and exit 0 through the
+  published 0.5.1 CLI, and `PASS (3 pass, 0 fail, 0 missing)` inside a deploy policy that also
+  pinned the issuer and audience. None of them is exotic - `'(?i)${VAR}'` with the variable unset
+  is `(?i)`. A pattern that matches every value is now rejected as a bad policy, exit `2`, with the
+  "would constrain nothing" message and the `{required: true}` hint, beside another operator or
+  on an optional rule as well. It is found by trying the pattern the way the validator does, on
+  values with nothing in common - an empty one, a single letter, a long one shaped like a real
+  `sub` and one shaped like a workflow name, with spaces and punctuation - and on each run of plain
+  text in the pattern itself, escaped punctuation read as the character it stands for, and any
+  other escape, or a group opener such as `(?:`, read as syntax that ends a run. So a negative
+  lookahead such as `^(?!refs/pull/)`, `^(?!dependabot\[bot\]$)` or `^(?!.*\bdebug\b)`, which
+  rules out the text it names, still loads, and so does an allowlist such as `^\S*$`. On a claim
+  GitHub never sends empty - `sub`, `repository` and the other trust-boundary claims - the empty
+  value is not tried, so a pattern that rules out only that value is rejected there too:
+  `matches: '.+'`, `'.'` or `'\S'`, and `glob: '?*'`, each passed claims naming a different
+  repository on 0.5.1 just as `'.*'` did, by `--claims` and by `--token -` alike; on `head_ref`,
+  which is empty outside a pull request, each still loads. Known limit, fail-closed: some deny
+  patterns that loaded in 0.5.1 exit `2` now - those whose excluded text is split by a group, a
+  character class, a repeat or an escape such as `\d`, as in
+  `^(?!refs/heads/(main|master)$)`, `^(?!refs/pull/[0-9]+/merge$)` or `^(?!refs/pull/\d+/)` - and
+  written out in one piece, as `^(?!refs/heads/main$|refs/heads/master$)`, or cut back to the fixed
+  prefix, as `^(?!refs/pull/)`, they load. An allowlist that every value tried happens to satisfy,
+  such as `^[^~]*$`, is rejected the same way. Nothing this project ships stops loading: the
+  README's snippets, the examples, every pattern the tests load, the vendored fixture's subjects
+  written as patterns, and all 181 condition patterns in the pinned subvectors corpus but its bare
+  `*`, which the corpus itself grades dangerous. Every published release from 0.2.0 through 0.5.1
+  has it. `tests/test_policy_match_everything.py`: 66 tests, 39 of which fail against 0.5.1 - the
+  other 27 pin patterns that must keep loading; 271 -> 337 tests.
+
+### Fixed
+
+- **A claim with no value was rejected with a message that did not say so.** `claims:` followed by
+  `repository:` with nothing under it - or with every operator under it commented out - is YAML for
+  `null`. It already exited `2`, but as "rule must be a string, list, or mapping", which named
+  neither the empty key nor the way to ask for presence on purpose. It now gets the wording 0.5.1
+  gave an operator with no value - "claim 'repository' has no value, so it would constrain
+  nothing" - and the same `{required: true}` hint. The exit code is unchanged. Three tests in
+  `tests/test_policy_empty_operators.py`, all failing against 0.5.1; 268 -> 271 tests.
+
+### Changed
+
+- **The sdist no longer carries the repository's tooling.** 0.5.1's sdist shipped `.github/` (four
+  workflows and the Dependabot config), `.pre-commit-config.yaml`, `.editorconfig`,
+  `.gitattributes`, `.markdownlint.jsonc` and `.markdownlintignore` - 10 of its 53 files, none of
+  them needed to build, test or use the package. `[tool.hatch.build.targets.sdist]` now leaves out
+  every root-level dot-path, so a new one stays out too. src, tests and their fixtures, examples,
+  scripts, the docs, README, LICENSE, CHANGELOG and pyproject stay, and the test suite passes from
+  an unpacked sdist. hatchling keeps `.gitignore` in whatever the config says, because it reads it
+  to build the wheel from the sdist. The wheel's file list is unchanged. Nothing in the 0.5.1 sdist
+  was private - every file in it is byte-identical to the public repository at `v0.5.1` - so it
+  stays on PyPI, and the fix is forward.
+- `tests/test_docs_pins.py` loads each policy snippet in the README from a file, through the
+  loader the CLI uses, so the repeated-key check above covers the snippets as well. It parsed them
+  with `yaml.safe_load`, which keeps the last of two equal keys. Tests only.
+
+## [0.5.1] - 2026-11-11
+
+### Security
+
+- **A policy operator with no value passed any token that carried the claim.** In
+  `repository: {equals: }` the operator is YAML for `null`, and a null operator read exactly like an
+  absent one, so the rule was left as a bare presence check and stopped checking the value it was
+  written to pin. Reproduced through the CLI against claims naming a different repository:
+  `PASS (1 pass, 0 fail, 0 missing)` with "claim 'repository' satisfies present" and exit 0, while
+  the same rule with a value failed them, exit 1. A deploy policy that also pinned the issuer and
+  audience passed the same claims just as cleanly. `in:`, `matches:` and `glob:` with no value
+  behaved the same way, and so did an empty `matches: ''`, because `re.search('', s)` matches
+  every string. Each is now rejected as a bad policy, exit `2`, with a message that names the
+  claim and the operator and shows how to ask for a presence check on purpose
+  (`claim: {required: true}`); the README's policy section says the same. Same class as the two
+  fail-opens 0.4.1 closed: the key was validated and its value never was. Every published release
+  from 0.2.0 through 0.5.0 has it.
+- **A `claims` key with no rules under it left only the issuer and audience checked.** `claims:`
+  with nothing after it - or with every rule under it commented out - is YAML for `null`, and the
+  loader read `null`, `[]`, `''`, `false` and `0` alike as "no claim rules" without asking whether
+  the key was there at all. A policy that also set `issuer` and `audience` therefore passed a token
+  from any repository: `PASS (2 pass, 0 fail, 0 missing)`, exit 0, through `--claims` and through
+  the Action's `--token -` path alike. `claims: {}` did the same. Each is now rejected as a bad
+  policy, exit `2`; a policy that means to check only the issuer and audience leaves `claims` out.
+  Every published release from 0.2.0 through 0.5.0 has it.
+- **A rule with no operator at all was still a bare presence check.** `repository: {}` printed
+  "claim 'repository' satisfies present" and exited 0 for claims naming a different repository, and
+  inside a deploy policy that also pinned the issuer and audience it reported
+  `PASS (3 pass, 0 fail, 0 missing)`. `{}` is also what a serializer that drops null keys makes of
+  `{"equals": null}`, the very input the first entry above rejects. A presence check now has to be
+  asked for, as `{required: true}`, and a rule with neither an operator nor `required: true` is
+  rejected, exit `2`. Two shapes that used to load no longer do: `{}`, a presence check nothing
+  documented, and `{required: false}` with no operator, a rule that could not fail. Every published
+  release from 0.2.0 through 0.5.0 has it.
+
+  Deliberately unchanged: `equals: ''` and `glob: ''` each match only an empty claim value. That
+  is a real constraint - GitHub's documented example token carries `head_ref: ""` on a
+  `workflow_dispatch` run - so neither is rejected, and neither reads as "no constraint".
+- **An empty `--policy` turned the gate into a decode that exited 0.** The CLI read `--policy ""`
+  exactly like no `--policy` at all: it printed the claims, checked nothing, and exited 0. The
+  Action reached that whenever its `policy` input was empty. `action.yml` passes
+  `--policy "$SUBCHECK_POLICY"` on every run, the runner does not enforce the input's
+  `required: true`, and an input that is left out, or whose expression evaluates to an empty
+  string, arrives as `""`. So `uses: Dashtid/subcheck@v0.5.0` with no usable policy passed a token
+  from any repository. Reproduced through `python -m subcheck --token - --policy ""`, the way the
+  Action runs it, with a token from a different repository: the decoded claims, and exit 0.
+  Decoding now runs only when `--policy` is absent. An empty or blank path exits `2`, and the
+  Action itself exits `2` on an empty `policy` input, before it installs anything or requests a
+  token. Every published release from 0.2.0 through 0.5.0 has it. Five tests in
+  `tests/test_cli_inputs.py`, four of which fail against 0.5.0, and CI now runs the Action with an
+  empty `policy` input and requires the step to fail; 207 -> 212 tests.
+
 ### Added
 
 - **A wholly customized `sub` now decodes**, not just the `job_workflow_ref` shapes.
@@ -44,8 +205,62 @@ All notable changes are documented here. Format based on
 
   Tests only; no behaviour change. 122 -> 135 tests, coverage still 100%.
 
+- `tests/test_policy_empty_operators.py` - 47 regression tests for the first three Security fixes
+  above and the first two Fixed entries below, 40 of which fail against 0.5.0. The 7 that pass pin
+  what must not change: the empty-string constraints, the explicit presence check, a policy of
+  issuer and audience alone, and a control showing the same claims still fail a rule that has its
+  value.
+  `tests/test_docs_pins.py` now also loads every policy snippet in the README, because a stricter
+  loader could start rejecting one with nothing to notice. 156 -> 204 tests.
+
 ### Fixed
 
+- **`in: []` failed every token that carried the claim, on exit 1.** No value is a member of an
+  empty list, so the rule could never pass, and the gate reported a mistake in the policy as a
+  finding - the confusion exit `2` exists to prevent. It now exits `2` as a bad policy, and so does
+  its shorthand, a claim given `[]`. One policy that used to run no longer loads:
+  `{in: [], required: false}`, which passed only while the claim was absent. Nothing documented
+  that as a way to forbid a claim, but it worked as one. An `in` item with no value - a bare `-`,
+  or `~` - is YAML for `null` and asked for a JSON null, so alone in the list it made the same
+  mistake. It is now rejected the same way, in `in:` and in the shorthand, and beside a real value
+  too, where it was harmless but still a value the author meant to write.
+- **`issuer:` or `audience:` with no value demanded the literal string `'None'`.** The shortcut
+  went through `str()`, so every token failed, on exit 1. Rejected on the exit-`2` path, like the
+  operators above.
+- **A policy whose unknown keys were not all strings crashed instead of being rejected.** A YAML
+  key need not be a string: `repository: {1: a, b: c}`, or a top-level `1:` beside a `foo:`, made
+  the unknown-key error sort an int against a str, and the `TypeError` escaped as a traceback on
+  exit 1 - the "a claim did not match" code - instead of the exit-`2` rejection that error exists
+  to give. It now names the keys either way. Every published release has the rule-level form, and
+  the top-level form since 0.4.1 started rejecting unknown top-level keys. Three tests in
+  `tests/test_policy_shape.py`, all failing against 0.5.0; 204 -> 207 tests.
+- **A `matches` pattern that `re` could not compile was not always rejected as one.** 0.4.1 began
+  compiling `matches` at load time and caught `re.error`, but `re.compile` raises more than that.
+  `matches: 'a{4294967296}'`, a repeat count past `re`'s limit, raises `OverflowError`, which
+  escaped as a traceback on exit 1 in every published release. Groups nested a few hundred deep
+  raise `RecursionError`: a traceback on exit 1 through 0.4.0, then exit `2` from 0.4.1 only
+  because it is a `RuntimeError`, with an error that named neither the claim nor the pattern.
+  Both are now the "is not a valid regex" rejection that names the claim. Two tests in
+  `tests/test_policy_shape.py`, both failing against 0.5.0; 212 -> 214 tests.
+- **A claim name that was not a string loaded, and the text report crashed on it.** A YAML key
+  need not be a string: under `claims`, `1:` names the int `1` and `~:` names null, and neither
+  can name a claim in a JSON token. The text report took `len()` of the name, so the `TypeError`
+  escaped as a traceback on exit 1, while `--format json` reported normally - and an optional rule
+  under a null name could never fail, so there it exited 0. An empty name, a key left blank,
+  reported its claim missing on exit 1. Each is now rejected as a bad policy, exit `2`. Every
+  published release has it. Five tests in `tests/test_policy_shape.py`, all failing against
+  0.5.0; 214 -> 219 tests.
+- **An `issuer` or `audience` that was not a string demanded text no token carries.** The `str()`
+  that made `issuer:` with no value demand `'None'` (above) did the same to every other
+  non-string. `audience: [sts.amazonaws.com]` - an easy slip, since a JWT `aud` may be an array -
+  demanded `"['sts.amazonaws.com']"`, and `issuer: false` demanded `'False'`, so every token
+  failed on exit 1, even one carrying the very audience the list named. Both shortcuts now take
+  only a string; anything else is rejected, exit `2`. One policy that used to work no longer
+  loads: an unquoted number, which `str()` turned back into text. YAML need not keep a number as
+  written - it reads `0123` as 83 - so quote it, as the README now says, the way an `equals` value
+  meant as a string already had to be. Every published release has it. Six tests in
+  `tests/test_policy_shape.py`, five of which fail against 0.5.0 - the sixth pins that a quoted
+  number still works; 219 -> 225 tests.
 - **The customized-`sub` note blamed `job_workflow_ref` even when that was not the customization.**
   It was written when the only customized shapes subcheck decoded were the two `job_workflow_ref`
   ones, and it asserted that cause unconditionally. It now names what actually happened.
@@ -93,7 +308,10 @@ All notable changes are documented here. Format based on
   - `environment:production%3Aeastus:repository_owner:octo-org` - a new **form**, unambiguously:
     the first vendored subject that neither starts with `repo:` nor is jwr-only. It pins
     `repository` and `format` as **absent**, the way 0.5.0's entry pinned `context` absent, because
-    the omission is the whole point of it upstream.
+    the omission is the whole point of it upstream. It is also the subject that forced the
+    customized-subject decoding under Added: the decoder could not read it at all, and the drift
+    check's COVERAGE direction went red on the first CI run after the pin moved - a bump that lands
+    a new grammar reddening at once rather than quietly.
 
   Also vendored, and overdue: `job_workflow_ref:octo-org/octo-automation/.github/workflows/oidc.yml@refs/heads/main`.
   It has been in the corpus since subvectors 0.2.0 and takes a completely different decoder branch
@@ -121,7 +339,7 @@ All notable changes are documented here. Format based on
 
 ### Changed
 
-- Pinned corpus bumped `subvectors==0.3.0` -> `0.6.0`, **and this one did carry a re-derivation**,
+- Pinned corpus bumped `subvectors==0.3.0` -> `0.5.2`, **and this one did carry a re-derivation**,
   unlike the two bumps before it. Measured rather than assumed - comparing every `issuer: github`
   subject string across the span shows **none removed and none changed**, and two added:
   - `repo:octo-org/octo-repo:environment:Sandbox` (0.5.0) is a new *value* of the `environment:`
@@ -142,12 +360,7 @@ All notable changes are documented here. Format based on
   `sub` condition's value list. 0.5.0 adds the `ForAllValues:`/`ForAnyValue:` set-operator tranche
   and a `condition.qualifier` schema property. 0.5.1 corrected and commit-pinned the corpus's
   Checkov citations - worth having under the pin, because the upstream PR this project's findings
-  fed into invites a maintainer to follow those links. 0.6.0 added the `%3A` tranche, which is what
-  forced the customized-subject decoding above: its
-  `environment:production%3Aeastus:repository_owner:octo-org` vector was the first upstream subject
-  the decoder could not read at all. The drift check's COVERAGE direction caught it on the first CI
-  run after the pin moved - the mechanism working as designed, a bump that lands a new grammar
-  reddening immediately rather than quietly.
+  fed into invites a maintainer to follow those links.
 
 ## [0.4.2] - 2026-09-01
 

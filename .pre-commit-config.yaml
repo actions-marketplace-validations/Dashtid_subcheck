@@ -1,13 +1,14 @@
-# Shared estate pre-commit core.
+# Shared pre-commit core, from the shared tooling standard.
 #
-# Every hook below is pinned to the highest revision ALREADY in use somewhere in
-# this estate, not the newest published one, so each is known to resolve on this
-# machine. Move them with `pre-commit autoupdate`, never by hand.
+# Every hook below is pinned to an exact revision, and a revision moves only once
+# its release is at least 7 days old (a security fix may move sooner). Pins move
+# in the shared standard and are rolled out from there, never edited in a
+# generated file. `pre-commit autoupdate` takes the newest tag on the day it
+# appears, so it shows what is new; it does not choose the pin.
 #
-# That rule is only as good as the survey behind it: gitleaks was pinned at
-# v8.30.0 until private-toolkit and sysadmin-toolkit were folded in on
-# 2026-09-04 and turned out to be running v8.30.1. Widening the survey is part
-# of adding a repository, not an afterthought.
+# Adding a repository starts with a survey of the revisions it already runs:
+# gitleaks stayed pinned one patch behind until two repositories joined on
+# 2026-09-04 and turned out to be running the newer one.
 #
 # Install once per clone:
 #     pre-commit install --install-hooks
@@ -21,20 +22,41 @@
 # Some files are records, not source, and rewriting one destroys what it records.
 # Both halves of this pattern were written after damage, not before it:
 #
-#   * a test fixture's exact bytes ARE the test. end-of-file-fixer touched
-#     sbom-curator's tests/fixtures/catalogue/INDEX.md, which is hashed into
-#     MANIFEST.sha256, and two sealed-evidence tests then failed with
-#     "stale: INDEX.md" - the same failure a real tamper would produce;
+#   * a test fixture's exact bytes ARE the test. end-of-file-fixer touched a
+#     fixture file whose checksum a test verifies, and that test then failed
+#     exactly the way a real tamper would;
 #   * in a unified diff a context line MUST begin with a space, so
 #     trailing-whitespace stripping that space is corruption. It rewrote 65 lines
-#     across two archived patches in oss-contributions. A .sarif is a scan result,
-#     which is evidence for the same reason.
+#     across two archived patches. A .sarif is a scan result, which is evidence
+#     for the same reason.
 exclude: '(^|/)(tests?/fixtures|testdata|__snapshots__)/|\.(patch|diff|sarif)$'
 
 # pre-push is in the list because three repositories declare hooks at that
 # stage (mypy, pytest, pip-audit) - and an install that omits the stage means
 # those hooks exist only as YAML. That was the case until 2026-09-04.
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
+
+# A hook with no `stages` of its own runs at EVERY installed stage, so until
+# 2026-09-29 the whole file suite also ran against COMMIT_EDITMSG at the
+# commit-msg stage. Two things follow, and the second one bit:
+#
+#   * trailing-whitespace and end-of-file-fixer were quietly rewriting the
+#     commit message, a file that is not source and not theirs to fix;
+#   * check-illegal-windows-names FAILED every commit made from a git worktree.
+#     Its pattern flags a path segment ending in a dot, and in a worktree
+#     pre-commit passes the message file as a relative path full of `../`
+#     segments - `/../` matches. Reproduced here:
+#       pre-commit run --hook-stage commit-msg \
+#         --commit-msg-filename ../some/path/COMMIT_EDITMSG \
+#         check-illegal-windows-names        # exit 1, "Illegal Windows filenames"
+#     Three agent sessions had to reach for SKIP= to commit at all, which is
+#     otherwise forbidden here - a gate that forces its own bypass is worse than
+#     no gate.
+#
+# So file hooks default to the stages where a file list means something. The two
+# hooks that genuinely belong elsewhere name their stage themselves:
+# conventional-pre-commit (commit-msg) and gitleaks-history (manual).
+default_stages: [pre-commit, pre-push]
 minimum_pre_commit_version: "3.0.0"
 
 repos:
@@ -49,6 +71,11 @@ repos:
       - id: end-of-file-fixer
       - id: check-merge-conflict
       - id: check-case-conflict               # two files differing only in case break a Windows clone
+      # A shebang file committed at mode 100644 fails ruff EXE001 in CI - a rule
+      # that cannot fire on Windows, where there is no bit to be missing. This
+      # hook reads the mode from the git index, so it catches it here instead.
+      # Fix with `git add --chmod=+x <file>`.
+      - id: check-shebang-scripts-are-executable
       - id: check-illegal-windows-names
       - id: check-added-large-files
         args: [--maxkb=1000]
@@ -60,8 +87,8 @@ repos:
 
   # detect-private-key above reads CONTENT, so a binary key store - .p12, .pfx,
   # .jks - sails straight past it. The filename catches what content inspection
-  # cannot. Public halves (.pub) are deliberately not matched: this estate
-  # commits those on purpose.
+  # cannot. Public halves (.pub) are deliberately not matched: repositories
+  # under this standard commit those on purpose.
   - repo: local
     hooks:
       - id: forbid-key-material
@@ -70,9 +97,9 @@ repos:
         language: fail
         files: '((^|/)id_(rsa|dsa|ecdsa|ed25519)|\.(pem|key|p12|pfx|jks|keystore))$'
 
-  # A leaked credential has already cost this estate a rotation more than once.
-  # This is the hook that stops the next one, and it is the reason the core is
-  # worth having even in a repository that holds only notes.
+  # A leaked credential has already cost these repositories a rotation more than
+  # once. This is the hook that stops the next one, and it is the reason the core
+  # is worth having even in a repository that holds only notes.
   #
   # [i] The top-level exclude does NOT apply here: the hook ignores the
   # filenames pre-commit passes and scans the content itself. That is the right
@@ -120,7 +147,7 @@ repos:
   # block, which is where Python tooling config lives; passing them here would
   # silently override a repository that meant something different.
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.16.6
+    rev: v0.17.5
     hooks:
       - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
@@ -142,12 +169,12 @@ repos:
   # shellcheck is on PATH - and it says nothing when it is not. GitHub's runner
   # images ship shellcheck; Windows dev boxes here do not. So the hook passes
   # locally, the gate goes red on push, and the diff is identical. That is
-  # exactly how sysadmin-toolkit earned this workflow on a local pass and then
+  # exactly how one repository here earned this workflow on a local pass and then
   # failed its first CI run with 38 findings (2026-09-06).
   #
   # To reproduce CI locally, APPEND (never prepend - it shadows python) the
   # shellcheck-py hook's own binary to PATH:
-  #   export PATH="$PATH:$HOME/.cache/pre-commit/<shellcheck repo dir>/py_env-python3.13/Scripts"
+  #   export PATH="$PATH:$HOME/.cache/pre-commit/<shellcheck repo dir>/py_env-python3.14/Scripts"
   # Find the directory with:
   #   grep -rl shellcheck ~/.cache/pre-commit/*/.pre-commit-hooks.yaml
   - repo: https://github.com/rhysd/actionlint
@@ -160,7 +187,7 @@ repos:
   # ---------------------------------------------------------------------------
   # REPO-SPECIFIC HOOKS BELOW THIS LINE
   # EVERYTHING in this file is generated - the block below the marker comes
-  # from estate/standards/repo/<this repo>.yaml, and a hand edit HERE is
-  # overwritten on the next rollout. Edit it THERE, then re-run
+  # from the shared standard (standards/repo/<this repo>.yaml), and a hand edit
+  # HERE is overwritten on the next rollout. Edit it THERE, then re-run
   #     python standards/rollout.py --apply
   # ---------------------------------------------------------------------------
